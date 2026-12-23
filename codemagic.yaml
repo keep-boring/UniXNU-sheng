@@ -124,14 +124,94 @@ workflows:
           XCODE_DEV=$(resolve_xcode_dev) || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
           export DEVELOPER_DIR="$XCODE_DEV"
 
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          brew --version
+          # 先单独安装其余核心依赖，避免 blacktop/tap 报错中止整个步骤
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd openssl@3 glslang
+
+          install_ipsw_from_release() {
+            (
+              set -euo pipefail
+              tmpdir=$(mktemp -d)
+              trap 'rm -rf "$tmpdir"' EXIT
+              echo "Falling back to blacktop/ipsw GitHub Release binary..."
+              asset_info=$(python3 - <<'PY'
+          import json, urllib.request
+
+          req = urllib.request.Request(
+              "https://api.github.com/repos/blacktop/ipsw/releases/latest",
+              headers={"Accept": "application/vnd.github+json", "User-Agent": "codemagic-unixnu"},
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              data = json.load(resp)
+
+          candidates = []
+          for a in data.get("assets", []):
+              name = a.get("name", "")
+              nl = name.lower()
+              if not (nl.endswith(".tar.gz") or nl.endswith(".tgz") or nl.endswith(".zip")):
+                  continue
+              if any(bad in nl for bad in ("linux", "windows", "win32", "win64", "amd64", "x86_64", "sha256", "checksum", "sbom", "libipsw")):
+                  continue
+              if not ("macos" in nl or "darwin" in nl):
+                  continue
+              if "arm64" in nl or "aarch64" in nl or "universal" in nl or "_all" in nl:
+                  score = 0 if "arm64" in nl else (1 if "aarch64" in nl else 2)
+                  if "extras" in nl or "frida" in nl or "debug" in nl:
+                      score += 10
+                  if not nl.startswith("ipsw_"):
+                      score += 5
+                  if nl.endswith(".tar.gz") or nl.endswith(".tgz"):
+                      score -= 0.1
+                  candidates.append((score, len(name), name, a["browser_download_url"]))
+
+          if not candidates:
+              names = [a.get("name", "") for a in data.get("assets", [])]
+              raise SystemExit(f"No matching macOS arm64 ipsw asset found. Available: {names}")
+
+          candidates.sort(key=lambda x: (x[0], x[1]))
+          _, _, name, url = candidates[0]
+          print(f"{name}\t{url}")
+          PY
+              )
+              IFS=$'\t' read -r asset_name url <<< "$asset_info"
+              echo "Downloading $asset_name from $url"
+              curl -fsSL "$url" -o "$tmpdir/$asset_name"
+              case "$asset_name" in
+                *.tar.gz|*.tgz) tar -xzf "$tmpdir/$asset_name" -C "$tmpdir" ;;
+                *.zip) unzip -oq "$tmpdir/$asset_name" -d "$tmpdir" ;;
+              esac
+              bin=$(find "$tmpdir" -type f -name "ipsw" | head -n 1 || true)
+              [ -n "$bin" ] || { echo "ipsw binary not found in archive $asset_name" >&2; exit 1; }
+              mkdir -p "$HOME/.local/bin"
+              cp -f "$bin" "$HOME/.local/bin/ipsw"
+              chmod +x "$HOME/.local/bin/ipsw"
+            )
+          }
+
+          if ! command -v ipsw >/dev/null 2>&1; then
+            if brew install --formula blacktop/tap/ipsw; then
+              echo "Installed ipsw formula from blacktop/tap"
+            else
+              echo "blacktop/tap/ipsw failed; updating Homebrew and retrying..."
+              brew untap blacktop/tap >/dev/null 2>&1 || true
+              brew update || true
+              if brew install --formula blacktop/tap/ipsw; then
+                echo "Installed ipsw formula after brew update"
+              else
+                echo "blacktop/tap still failed; removing tap and falling back to GitHub Release..."
+                brew untap blacktop/tap >/dev/null 2>&1 || true
+                install_ipsw_from_release
+              fi
+            fi
+          fi
+
           LLVM_PREFIX=$(brew --prefix llvm)
           LLD_PREFIX=$(brew --prefix lld)
           BISON_PREFIX=$(brew --prefix bison)
           RUSTUP_PREFIX=$(brew --prefix rustup 2>/dev/null || true)
 
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
-          export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:${RUSTUP_PREFIX:+$RUSTUP_PREFIX/bin:}$PATH"
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$BISON_PREFIX/bin:${RUSTUP_PREFIX:+$RUSTUP_PREFIX/bin:}$PATH"
 
           DEPS_DIR="$(dirname "$CM_BUILD_DIR")/unixnu-deps"
           TOOLCHAIN_DIR="$DEPS_DIR/uefi-toolchain"
@@ -170,6 +250,7 @@ workflows:
             [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ]
+          ipsw version || ipsw --version || true
 
       - name: Package images
         script: |
@@ -263,7 +344,7 @@ workflows:
           BISON_PREFIX=$(brew --prefix bison)
           RUSTUP_PREFIX=$(brew --prefix rustup 2>/dev/null || true)
 
-          export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:${RUSTUP_PREFIX:+$RUSTUP_PREFIX/bin:}$PATH"
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$BISON_PREFIX/bin:${RUSTUP_PREFIX:+$RUSTUP_PREFIX/bin:}$PATH"
           export CLANG_BIN="$TOOLCHAIN_DIR/"
           export NATIVE_METAL_DIR="$DEPS_DIR/NativeMetal"
           export UNIXNU_NATIVEMETAL_DIR="$DEPS_DIR/NativeMetal"
