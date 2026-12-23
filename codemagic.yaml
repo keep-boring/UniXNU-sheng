@@ -13,10 +13,9 @@ workflows:
         INIT_DATA: "true"
         UNIXNU_UNIQUE_CHIP_ID: "00000001"
         UNIXNU_LAB_PASSWORD: "password"
-        UNIXNU_DATA_GIB: ""
         UEFI_SHENG_REF: "f8cd5789f33614fabee0901fbb512b050efbaa58"
-        OS_DIR: "macos-27.3-26C5035r"
-        CFG_DIR: "sheng_macos"
+        # 如需自定义 Data 分区大小（GiB），取消下一行注释并填写正整数字符串；不要留空 ""
+        # UNIXNU_DATA_GIB: "256"
     cache:
       cache_paths:
         - $HOME/.unixnu-seed-cache
@@ -24,17 +23,36 @@ workflows:
       - name: Select Xcode & checkout repos
         script: |
           set -euo pipefail
-          XCODE_DEV=""
-          for cand in \
-            "/Applications/Xcode-26.6.app/Contents/Developer" \
-            "/Applications/Xcode_26.6.app/Contents/Developer" \
-            "$(xcode-select -p 2>/dev/null || true)"; do
-            if [ -n "$cand" ] && [ -d "$cand" ]; then
-              XCODE_DEV="$cand"
-              break
+
+          resolve_xcode_dev() {
+            local cand=""
+            for cand in \
+              "/Applications/Xcode-26.6.app/Contents/Developer" \
+              "/Applications/Xcode_26.6.app/Contents/Developer"; do
+              if [ -d "$cand" ]; then
+                echo "$cand"
+                return 0
+              fi
+            done
+            local latest_26=""
+            latest_26=$(ls -d /Applications/Xcode-26.*.app /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$latest_26" ] && [ -d "$latest_26/Contents/Developer" ]; then
+              echo "$latest_26/Contents/Developer"
+              return 0
             fi
-          done
-          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found" >&2; exit 1; }
+            if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              echo "/Applications/Xcode.app/Contents/Developer"
+              return 0
+            fi
+            cand=$(xcode-select -p 2>/dev/null || true)
+            if [ -n "$cand" ] && [ -d "$cand" ]; then
+              echo "$cand"
+              return 0
+            fi
+            return 1
+          }
+
+          XCODE_DEV=$(resolve_xcode_dev) || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
           export DEVELOPER_DIR="$XCODE_DEV"
           echo "Using DEVELOPER_DIR=$DEVELOPER_DIR"
           xcodebuild -version
@@ -43,7 +61,8 @@ workflows:
           BRANCH_NAME="${CM_BRANCH:-$(git -C "$CM_BUILD_DIR" rev-parse --abbrev-ref HEAD)}"
           resolve_ref() {
             local repo="$1"
-            if [ -n "$BRANCH_NAME" ] && git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
+            if [ -n "$BRANCH_NAME" ] && [ "$BRANCH_NAME" != "HEAD" ] && \
+               git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
               echo "$BRANCH_NAME"
             else
               echo "main"
@@ -73,6 +92,38 @@ workflows:
       - name: Install tools & Rust toolchain
         script: |
           set -euo pipefail
+
+          resolve_xcode_dev() {
+            local cand=""
+            for cand in \
+              "/Applications/Xcode-26.6.app/Contents/Developer" \
+              "/Applications/Xcode_26.6.app/Contents/Developer"; do
+              if [ -d "$cand" ]; then
+                echo "$cand"
+                return 0
+              fi
+            done
+            local latest_26=""
+            latest_26=$(ls -d /Applications/Xcode-26.*.app /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$latest_26" ] && [ -d "$latest_26/Contents/Developer" ]; then
+              echo "$latest_26/Contents/Developer"
+              return 0
+            fi
+            if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              echo "/Applications/Xcode.app/Contents/Developer"
+              return 0
+            fi
+            cand=$(xcode-select -p 2>/dev/null || true)
+            if [ -n "$cand" ] && [ -d "$cand" ]; then
+              echo "$cand"
+              return 0
+            fi
+            return 1
+          }
+
+          XCODE_DEV=$(resolve_xcode_dev) || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          export DEVELOPER_DIR="$XCODE_DEV"
+
           brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
           LLVM_PREFIX=$(brew --prefix llvm)
           LLD_PREFIX=$(brew --prefix lld)
@@ -109,6 +160,7 @@ workflows:
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
+          # Fail fast, naming the tool, before building.
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
                    mformat mcopy ipsw unifdef zstd; do
@@ -122,20 +174,94 @@ workflows:
       - name: Package images
         script: |
           set -euo pipefail
+
+          resolve_xcode_dev() {
+            local cand=""
+            for cand in \
+              "/Applications/Xcode-26.6.app/Contents/Developer" \
+              "/Applications/Xcode_26.6.app/Contents/Developer"; do
+              if [ -d "$cand" ]; then
+                echo "$cand"
+                return 0
+              fi
+            done
+            local latest_26=""
+            latest_26=$(ls -d /Applications/Xcode-26.*.app /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$latest_26" ] && [ -d "$latest_26/Contents/Developer" ]; then
+              echo "$latest_26/Contents/Developer"
+              return 0
+            fi
+            if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              echo "/Applications/Xcode.app/Contents/Developer"
+              return 0
+            fi
+            cand=$(xcode-select -p 2>/dev/null || true)
+            if [ -n "$cand" ] && [ -d "$cand" ]; then
+              echo "$cand"
+              return 0
+            fi
+            return 1
+          }
+
+          XCODE_DEV=$(resolve_xcode_dev) || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          export DEVELOPER_DIR="$XCODE_DEV"
+
+          EFFECTIVE_PAGE="$PAGE_SIZE"
+          case "$OS_PROFILE" in
+            macos)
+              OS_DIR="macos-27.3-26C5035r"
+              CFG_DIR=$([ "$EFFECTIVE_PAGE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
+              USES_SEED="true"
+              ;;
+            27)
+              OS_DIR="ipados-27.0.1-24A446"
+              CFG_DIR=$([ "$EFFECTIVE_PAGE" = "4k" ] && echo "sheng_ipados27_4k" || echo "sheng_ipados27")
+              USES_SEED="true"
+              ;;
+            26)
+              OS_DIR="ipados-26.2-23F84"
+              CFG_DIR="sheng_ipados26"
+              EFFECTIVE_PAGE="4k"
+              USES_SEED="false"
+              ;;
+            17)
+              OS_DIR="ipados-17.0-21A5248v"
+              CFG_DIR="sheng"
+              EFFECTIVE_PAGE="4k"
+              USES_SEED="false"
+              ;;
+            *)
+              echo "Unsupported OS_PROFILE: '$OS_PROFILE'" >&2
+              exit 1
+              ;;
+          esac
+
+          SEED="${UNIXNU_UNIQUE_CHIP_ID:-00000001}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo "UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits, got '$SEED'" >&2
+            exit 1
+          fi
+          SEED=$(printf '%s' "$SEED" | tr '[:upper:]' '[:lower:]')
+          export UNIXNU_UNIQUE_CHIP_ID="$SEED"
+
+          export UNIXNU_DATA_GIB="${UNIXNU_DATA_GIB:-}"
+          if [ -n "$UNIXNU_DATA_GIB" ] && ! [[ "$UNIXNU_DATA_GIB" =~ ^[1-9][0-9]*$ ]]; then
+            echo "UNIXNU_DATA_GIB must be a positive integer GiB, got '$UNIXNU_DATA_GIB'" >&2
+            exit 1
+          fi
+
+          if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then
+            export UNIXNU_LAB_PASSWORD="password"
+            echo "WARNING: UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
+          fi
+
+          SEED_HASH=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$SEED")
+          SEED_CACHE_DIR="$HOME/.unixnu-seed-cache/data-seed-v3-$SEED_HASH-$OS_PROFILE-$EFFECTIVE_PAGE"
+
           DEPS_DIR="$(dirname "$CM_BUILD_DIR")/unixnu-deps"
           TOOLCHAIN_DIR="$DEPS_DIR/uefi-toolchain"
           BISON_PREFIX=$(brew --prefix bison)
           RUSTUP_PREFIX=$(brew --prefix rustup 2>/dev/null || true)
-
-          for cand in \
-            "/Applications/Xcode-26.6.app/Contents/Developer" \
-            "/Applications/Xcode_26.6.app/Contents/Developer" \
-            "$(xcode-select -p 2>/dev/null || true)"; do
-            if [ -n "$cand" ] && [ -d "$cand" ]; then
-              export DEVELOPER_DIR="$cand"
-              break
-            fi
-          done
 
           export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:${RUSTUP_PREFIX:+$RUSTUP_PREFIX/bin:}$PATH"
           export CLANG_BIN="$TOOLCHAIN_DIR/"
@@ -143,50 +269,53 @@ workflows:
           export UNIXNU_NATIVEMETAL_DIR="$DEPS_DIR/NativeMetal"
 
           WORK_DIR="$DEPS_DIR/UniXNU/out/sheng/$OS_DIR/$CFG_DIR"
-          SEED_CACHE="$HOME/.unixnu-seed-cache"
           DIST_DIR="$CM_BUILD_DIR/dist"
-          mkdir -p "$SEED_CACHE" "$DIST_DIR"
+          mkdir -p "$SEED_CACHE_DIR" "$DIST_DIR"
 
-          if [ -f "$SEED_CACHE/data.dbr" ]; then
+          if [ "$USES_SEED" = "true" ] && [ -f "$SEED_CACHE_DIR/data.dbr" ]; then
             mkdir -p "$WORK_DIR/runtime"
-            cp -f "$SEED_CACHE/data.dbr" "$WORK_DIR/runtime/data.dbr"
-            [ -f "$SEED_CACHE/inputs.json" ] && cp -f "$SEED_CACHE/inputs.json" "$WORK_DIR/runtime/inputs.json"
-            echo "Restored cached data.dbr from $SEED_CACHE"
+            cp -f "$SEED_CACHE_DIR/data.dbr" "$WORK_DIR/runtime/data.dbr"
+            [ -f "$SEED_CACHE_DIR/inputs.json" ] && cp -f "$SEED_CACHE_DIR/inputs.json" "$WORK_DIR/runtime/inputs.json"
+            echo "Restored cached data.dbr from $SEED_CACHE_DIR"
+          fi
+
+          if [ "$USES_SEED" = "true" ] && [ ! -f "$WORK_DIR/runtime/data.dbr" ] && [ "$INIT_DATA" != "true" ]; then
+            echo "No saved seed. Set INIT_DATA=true for a FIRST installation." >&2
+            exit 1
           fi
 
           save_outputs() {
-            if [ -f "$WORK_DIR/runtime/data.dbr" ]; then
-              cp -f "$WORK_DIR/runtime/data.dbr" "$SEED_CACHE/data.dbr"
-              cp -f "$WORK_DIR/runtime/data.dbr" "$DIST_DIR/data.dbr"
+            if [ "$USES_SEED" = "true" ] && [ -f "$WORK_DIR/runtime/data.dbr" ]; then
+              cp -f "$WORK_DIR/runtime/data.dbr" "$SEED_CACHE_DIR/data.dbr" || true
+              cp -f "$WORK_DIR/runtime/data.dbr" "$DIST_DIR/data.dbr" || true
             fi
-            if [ -f "$WORK_DIR/runtime/inputs.json" ]; then
-              cp -f "$WORK_DIR/runtime/inputs.json" "$SEED_CACHE/inputs.json"
-              cp -f "$WORK_DIR/runtime/inputs.json" "$DIST_DIR/inputs.json"
+            if [ "$USES_SEED" = "true" ] && [ -f "$WORK_DIR/runtime/inputs.json" ]; then
+              cp -f "$WORK_DIR/runtime/inputs.json" "$SEED_CACHE_DIR/inputs.json" || true
+              cp -f "$WORK_DIR/runtime/inputs.json" "$DIST_DIR/inputs.json" || true
             fi
             cp -f "$WORK_DIR"/boot/boot*.img "$DIST_DIR/" 2>/dev/null || true
-            [ -f "$WORK_DIR/payload/payload.img" ] && cp -f "$WORK_DIR/payload/payload.img" "$DIST_DIR/payload.img"
-            [ -f "$WORK_DIR/kernel/kernel.macho" ] && cp -f "$WORK_DIR/kernel/kernel.macho" "$DIST_DIR/kernel.macho"
-            [ -f "$WORK_DIR/package.manifest.json" ] && cp -f "$WORK_DIR/package.manifest.json" "$DIST_DIR/package.manifest.json"
+            [ -f "$WORK_DIR/payload/payload.img" ] && cp -f "$WORK_DIR/payload/payload.img" "$DIST_DIR/payload.img" || true
+            [ -f "$WORK_DIR/kernel/kernel.macho" ] && cp -f "$WORK_DIR/kernel/kernel.macho" "$DIST_DIR/kernel.macho" || true
+            [ -f "$WORK_DIR/package.manifest.json" ] && cp -f "$WORK_DIR/package.manifest.json" "$DIST_DIR/package.manifest.json" || true
           }
           trap save_outputs EXIT
-
-          if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then
-            export UNIXNU_LAB_PASSWORD="password"
-          fi
 
           cd "$CM_BUILD_DIR"
           args=(
             --os "$OS_PROFILE"
-            --page-size "$PAGE_SIZE"
+            --page-size "$EFFECTIVE_PAGE"
             --ram "$RAM_TARGET"
             --gpu-backend native
             --unixnu "$DEPS_DIR/UniXNU"
             --uefi "$DEPS_DIR/uefi-sheng"
           )
-          if [ "$INIT_DATA" = "true" ]; then
+          if [ "$USES_SEED" = "true" ] && [ "$INIT_DATA" = "true" ]; then
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
+
+          save_outputs
           ls -lh "$DIST_DIR"
+          compgen -G "$DIST_DIR/boot*.img" >/dev/null || { echo "No boot*.img generated under $DIST_DIR" >&2; exit 1; }
     artifacts:
       - dist/**
