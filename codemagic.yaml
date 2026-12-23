@@ -7,6 +7,7 @@ workflows:
       xcode: 26.6
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
         OS_PROFILE: "macos"
         PAGE_SIZE: "16k"
         RAM_TARGET: "16gb"
@@ -134,7 +135,7 @@ workflows:
               tmpdir=$(mktemp -d)
               trap 'rm -rf "$tmpdir"' EXIT
               echo "Falling back to blacktop/ipsw GitHub Release binary..."
-              asset_info=$(python3 - <<'PY'
+              python3 - > "$tmpdir/ipsw_asset.txt" <<'PY'
           import json, urllib.request
 
           req = urllib.request.Request(
@@ -172,8 +173,7 @@ workflows:
           _, _, name, url = candidates[0]
           print(f"{name}\t{url}")
           PY
-              )
-              IFS=$'\t' read -r asset_name url <<< "$asset_info"
+              IFS=$'\t' read -r asset_name url < "$tmpdir/ipsw_asset.txt"
               echo "Downloading $asset_name from $url"
               curl -fsSL "$url" -o "$tmpdir/$asset_name"
               case "$asset_name" in
@@ -192,15 +192,17 @@ workflows:
             if brew install --formula blacktop/tap/ipsw; then
               echo "Installed ipsw formula from blacktop/tap"
             else
-              echo "blacktop/tap/ipsw failed; updating Homebrew and retrying..."
+              echo "blacktop/tap/ipsw failed; trying GitHub Release binary first..."
               brew untap blacktop/tap >/dev/null 2>&1 || true
-              brew update || true
-              if brew install --formula blacktop/tap/ipsw; then
-                echo "Installed ipsw formula after brew update"
+              if install_ipsw_from_release; then
+                echo "Installed ipsw binary from GitHub Release"
               else
-                echo "blacktop/tap still failed; removing tap and falling back to GitHub Release..."
-                brew untap blacktop/tap >/dev/null 2>&1 || true
-                install_ipsw_from_release
+                echo "GitHub Release fallback failed; updating Homebrew and retrying formula..."
+                brew update || true
+                brew tap blacktop/tap || true
+                brew trust --formula blacktop/tap/ipsw || true
+                brew install --formula blacktop/tap/ipsw
+                echo "Installed ipsw formula after brew update"
               fi
             fi
           fi
@@ -224,19 +226,25 @@ workflows:
 
           RUST_CHANNEL="stable"
           if [ -f "$DEPS_DIR/NativeMetal/rust-toolchain.toml" ]; then
-            PARSED=$(python3 - "$DEPS_DIR/NativeMetal/rust-toolchain.toml" <<'PY'
+            ch_file=$(mktemp)
+            python3 - "$DEPS_DIR/NativeMetal/rust-toolchain.toml" > "$ch_file" <<'PY'
           import pathlib, re, sys
           text = pathlib.Path(sys.argv[1]).read_text()
+          parsed = ""
           try:
               import tomllib
-              print(tomllib.loads(text).get("toolchain", {}).get("channel", "stable"))
+              parsed = tomllib.loads(text).get("toolchain", {}).get("channel", "")
           except Exception:
-              m = re.search(r'^\s*channel\s*=\s*["\']([^"\']+)["\']', text, re.M)
-              print(m.group(1) if m else "stable")
+              m = re.search(r"""^\s*channel\s*=\s*["']([^"']+)["']""", text, re.M)
+              if m:
+                  parsed = m.group(1)
+          print((parsed or "stable").strip())
           PY
-            )
+            PARSED=$(cat "$ch_file")
+            rm -f "$ch_file"
             [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
           fi
+          echo "Using Rust channel: $RUST_CHANNEL"
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
