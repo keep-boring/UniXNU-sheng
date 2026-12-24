@@ -1,0 +1,242 @@
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+index f35f6a7..6448edf 100644
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -1894,6 +1894,16 @@ static uint32_t be32w (const uint8_t *at)
+ #include "VerifiedTableCache.h"
+ #include "RootPublication.h"
+ 
++static bool resolveConfiguredRootLayout (RootLayout *layout, const char **why)
++{
++  char requested[40] = {};
++  if (PE_parse_boot_argn ("root-part", requested, sizeof (requested))) {
++    requested[sizeof (requested) - 1] = 0;
++    return resolveRootLayout (layout, why, requested);
++  }
++  return resolveRootLayout (layout, why, nullptr);
++}
++
+ }
+ 
+ // ---- Persistent Data store window (data-persist) ----------------------------------------------------------
+@@ -3422,20 +3432,23 @@ bool NativeUfs::start (IOService *provider)
+     adoptAndRead (probe);
+   }
+   if (probe == 10) {
+-    // Read-only check before anything is flashed: LUN 0 GPT -> "userdata" -> its first block.
++    // Read-only check before anything is flashed: LUN 0 GPT -> root partition ("unixnu", else "userdata", or root-part=) -> first block.
+     const char *why = "";
+     if (!hostBringUp (&why)) {
+       panic ("NATIVE_UFS root check: bring-up failed: %s", why);
+     }
+     RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+-    if (!layout || !findRootLayout (layout, &why)) {
++    if (!layout || !resolveConfiguredRootLayout (layout, &why)) {
+       panic ("NATIVE_UFS root check: %s", why);
+     }
+     panic ("NATIVE_UFS root check\n"
+-           "userdata first=%llx last=%llx\n"
++           "root part=%s first=%llx last=%llx\n"
+            "block0 magic %08x %08x ext4magic=%04x ext4blocks=%u\n"
+            "manifest status=%u windows=%u",
+-           layout->userdataFirst, layout->userdataLast, layout->magic0, layout->magic1,
++           layout->partitionName,
++           static_cast<unsigned long long> (layout->userdataFirst),
++           static_cast<unsigned long long> (layout->userdataLast),
++           layout->magic0, layout->magic1,
+            layout->ext4Magic, layout->ext4Blocks, layout->manifestStatus, layout->windows);
+   }
+   if (probe == 11) {
+@@ -3446,7 +3459,7 @@ bool NativeUfs::start (IOService *provider)
+       panic ("NATIVE_UFS root windows: bring-up failed: %s", why);
+     }
+     RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+-    if (!layout || !findRootLayout (layout, &why)) {
++    if (!layout || !resolveConfiguredRootLayout (layout, &why)) {
+       panic ("NATIVE_UFS root windows: %s", why);
+     }
+     uint32_t sig[4][2] = {};
+@@ -3460,12 +3473,15 @@ bool NativeUfs::start (IOService *provider)
+       }
+     }
+     panic ("NATIVE_UFS root windows\n"
+-           "userdata first=%llx last=%llx manifest status=%u windows=%u\n"
++           "root part=%s first=%llx last=%llx manifest status=%u windows=%u\n"
+            "w0 %s off=%llx size=%llx gpt=%08x %08x read=%u\n"
+            "w1 %s off=%llx size=%llx gpt=%08x %08x read=%u\n"
+            "w0 sha %08x %08x %08x %08x\n"
+            "w1 sha %08x %08x %08x %08x",
+-           layout->userdataFirst, layout->userdataLast, layout->manifestStatus, layout->windows,
++           layout->partitionName,
++           static_cast<unsigned long long> (layout->userdataFirst),
++           static_cast<unsigned long long> (layout->userdataLast),
++           layout->manifestStatus, layout->windows,
+            layout->window[0].name, layout->window[0].offset, layout->window[0].size, sig[0][0], sig[0][1], seen[0],
+            layout->window[1].name, layout->window[1].offset, layout->window[1].size, sig[1][0], sig[1][1], seen[1],
+            be32w (layout->window[0].sha256), be32w (layout->window[0].sha256 + 4), be32w (layout->window[0].sha256 + 8), be32w (layout->window[0].sha256 + 12),
+@@ -3523,7 +3539,7 @@ bool NativeUfs::startRoot (IOService *provider)
+   }
+   native_ufs_root_step = 2;
+   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+-  if (!layout || !findRootLayout (layout, &why)) {
++  if (!layout || !resolveConfiguredRootLayout (layout, &why)) {
+     rootDiagnosticFailure (layout ? why : "root layout allocation failed");
+     IOLog ("NativeUfs: root layout failed: %s\n", why);
+     if (layout) IOFree (layout, sizeof (RootLayout));
+@@ -3532,11 +3548,16 @@ bool NativeUfs::startRoot (IOService *provider)
+   native_ufs_root_step = 3;
+   if (layout->manifestStatus != 0) {
+     rootDiagnosticFailure ("root manifest rejected");
+-    IOLog ("NativeUfs: no valid root manifest in userdata (status %u, magic %08x %08x)\n",
+-           layout->manifestStatus, layout->magic0, layout->magic1);
++    IOLog ("NativeUfs: no valid root manifest in %s (status %u, magic %08x %08x)\n",
++           layout->partitionName, layout->manifestStatus, layout->magic0, layout->magic1);
+     IOFree (layout, sizeof (RootLayout));
+     return false;
+   }
++  IOLog ("NativeUfs: root partition %s (LBA %llx..%llx, image %llu bytes)\n",
++         layout->partitionName,
++         static_cast<unsigned long long> (layout->userdataFirst),
++         static_cast<unsigned long long> (layout->userdataLast),
++         static_cast<unsigned long long> (layout->imageBytes));
+   gStoreGeometry = { true, layout->userdataFirst, layout->userdataLast, layout->imageBytes, layout->gptEntriesLba,
+                      layout->gptHeaderCrc, layout->gptEntriesCrc, layout->gptEntryCount };
+   gRootObjects = layout->objects;
+diff --git a/RootLayout.h b/RootLayout.h
+index 82851d6..6fb49b4 100644
+--- a/RootLayout.h
++++ b/RootLayout.h
+@@ -22,6 +22,7 @@ struct RootLayout {
+   uint32_t magic0, magic1;                // first 8 bytes of the partition's first block
+   uint32_t ext4Magic;                     // 16 bits at byte 1080 of the partition (0xef53 on Linux ext4)
+   uint32_t ext4Blocks;                    // s_blocks_count_lo at byte 1028
++  char partitionName[37];                 // matched GPT partition name (ASCII, NUL-terminated)
+ };
+ 
+ static uint8_t gScratch[kDataMax];
+@@ -56,12 +57,44 @@ static bool rootEntryUsed (const uint8_t *entry)
+   return used != 0;
+ }
+ 
+-// Find the partition named "userdata" in LUN 0's primary GPT (4096-byte sectors), then read the
+-// manifest at its first block. Read-only. Returns false only if the GPT itself is unusable.
+-static bool findRootLayout (RootLayout *layout, const char **why)
++static bool validRootPartName (const char *name, size_t *outLen)
+ {
++  if (!name) return false;
++  size_t len = 0;
++  while (len <= 36 && name[len]) {
++    const unsigned char ch = static_cast<unsigned char> (name[len]);
++    if (ch < 0x20 || ch > 0x7e) return false;
++    ++len;
++  }
++  if (!len || len > 36) return false;
++  if (outLen) *outLen = len;
++  return true;
++}
++
++static const char *rootPartReason (const char *name, unsigned kind)
++{
++  const bool isUnixnu = !strcmp (name, "unixnu");
++  const bool isUserdata = !strcmp (name, "userdata");
++  if (kind == 0) return isUnixnu ? "no unixnu partition" : (isUserdata ? "no userdata partition" : "no root partition");
++  if (kind == 1) return isUnixnu ? "duplicate unixnu partition" : (isUserdata ? "duplicate userdata partition" : "duplicate root partition");
++  return isUnixnu ? "unixnu first block read" : (isUserdata ? "userdata first block read" : "root first block read");
++}
++
++// Find the named partition (default "userdata") in LUN 0's primary GPT (4096-byte sectors), then read the
++// manifest at its first block. Read-only. Returns false only if the partition name is invalid, the GPT itself
++// is unusable, the partition is missing or duplicated, or the first block cannot be read.
++static bool findRootLayout (RootLayout *layout, const char **why,
++                            const char *partitionName = "userdata",
++                            bool *partitionMissing = nullptr)
++{
++  if (partitionMissing) *partitionMissing = false;
+   gRootDiagnostic.stage = "GPT header";
+   bzero (layout, sizeof (*layout));
++  size_t wantedLen = 0;
++  if (!validRootPartName (partitionName, &wantedLen)) {
++    *why = "invalid root partition name";
++    return false;
++  }
+   if (hostRead4k (0, 1, 1, gScratch) != kIOReturnSuccess) {
+     *why = "GPT header read";
+     return false;
+@@ -105,7 +138,6 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     *why = "GPT entries CRC";
+     return false;
+   }
+-  static const char wanted[] = "userdata";
+   bool found = false;
+   for (uint32_t index = 0; index < count; index++) {
+     const uint8_t *entry = gScratch + index * 128;
+@@ -122,16 +154,17 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+         return false;
+       }
+     }
+-    bool match = true;
+-    for (unsigned c = 0; c < sizeof (wanted); c++) {
+-      if (entry[56 + 2 * c] != static_cast<uint8_t> (wanted[c]) || entry[57 + 2 * c] != 0) {
+-        match = false;
+-        break;
+-      }
++    size_t matched = 0;
++    while (matched < wantedLen && matched < 36 &&
++           entry[56 + 2 * matched] == static_cast<uint8_t> (partitionName[matched]) &&
++           entry[57 + 2 * matched] == 0) {
++      ++matched;
+     }
++    const bool match = (matched == wantedLen) &&
++      (matched == 36 || (entry[56 + 2 * matched] == 0 && entry[57 + 2 * matched] == 0));
+     if (match) {
+       if (found) {
+-        *why = "duplicate userdata partition";
++        *why = rootPartReason (partitionName, 1);
+         return false;
+       }
+       layout->userdataFirst = le64 (entry + 32);
+@@ -140,15 +173,18 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     }
+   }
+   if (!found || layout->userdataLast < layout->userdataFirst) {
+-    *why = "no userdata partition";
++    if (partitionMissing) *partitionMissing = !found;
++    *why = rootPartReason (partitionName, 0);
+     return false;
+   }
++  memcpy (layout->partitionName, partitionName, wantedLen);
++  layout->partitionName[wantedLen] = 0;
+   gRootDiagnostic.first = layout->userdataFirst;
+   gRootDiagnostic.last = layout->userdataLast;
+   gRootDiagnostic.stage = "root manifest";
+-  // First block of the partition: manifest if the root image was flashed, ext4 otherwise.
++  // First block of the partition: manifest if the root image was flashed, ext4/f2fs otherwise.
+   if (hostRead4k (0, layout->userdataFirst, 1, gScratch) != kIOReturnSuccess) {
+-    *why = "userdata first block read";
++    *why = rootPartReason (partitionName, 2);
+     return false;
+   }
+   layout->magic0 = le32 (gScratch);
+@@ -229,3 +265,22 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+   gRootDiagnostic.windows = layout->windows;
+   return true;
+ }
++
++// Resolve the root partition safely for dual-boot and single-boot layouts:
++// - If requestedPart is non-null (explicit root-part=<name>), require that exact partition with no fallback.
++// - Otherwise prefer "unixnu"; fall back to "userdata" ONLY when the GPT itself is valid and "unixnu" does not exist.
++//   If "unixnu" exists (even with an invalid/empty manifest) or is duplicated, never fall back to "userdata".
++static inline bool resolveRootLayout (RootLayout *layout, const char **why, const char *requestedPart = nullptr)
++{
++  if (requestedPart) {
++    return findRootLayout (layout, why, requestedPart, nullptr);
++  }
++  bool missing = false;
++  if (findRootLayout (layout, why, "unixnu", &missing)) {
++    return true;
++  }
++  if (!missing) {
++    return false;
++  }
++  return findRootLayout (layout, why, "userdata", nullptr);
++}
