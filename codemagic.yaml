@@ -15,6 +15,8 @@ workflows:
         UNIXNU_UNIQUE_CHIP_ID: "00000001"
         UNIXNU_LAB_PASSWORD: "password"
         UEFI_SHENG_REF: "f8cd5789f33614fabee0901fbb512b050efbaa58"
+        UNIXNU_REF: "6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+        NATIVEMETAL_REF: "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911"
         # 如需自定义 Data 分区大小（GiB），取消下一行注释并填写正整数字符串；不要留空 ""
         # UNIXNU_DATA_GIB: "256"
     cache:
@@ -59,19 +61,7 @@ workflows:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-          BRANCH_NAME="${CM_BRANCH:-$(git -C "$CM_BUILD_DIR" rev-parse --abbrev-ref HEAD)}"
-          resolve_ref() {
-            local repo="$1"
-            if [ -n "$BRANCH_NAME" ] && [ "$BRANCH_NAME" != "HEAD" ] && \
-               git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
-              echo "$BRANCH_NAME"
-            else
-              echo "main"
-            fi
-          }
-          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal")
-          echo "Resolved refs: UniXNU=$UNIXNU_REF, NativeMetal=$NATIVEMETAL_REF"
+          echo "Pinned refs: UniXNU=$UNIXNU_REF, NativeMetal=$NATIVEMETAL_REF, uefi-sheng=$UEFI_SHENG_REF"
 
           DEPS_DIR="$(dirname "$CM_BUILD_DIR")/unixnu-deps"
           rm -rf "$DEPS_DIR"
@@ -85,16 +75,24 @@ workflows:
           git -C "$CM_BUILD_DIR/drivers/ShengUfs" apply "$PATCH_FILE"
           git -C "$CM_BUILD_DIR/drivers/ShengUfs" diff --stat
 
-          git clone --depth 1 --branch "$UNIXNU_REF" --recurse-submodules https://github.com/UniXNU/UniXNU.git "$DEPS_DIR/UniXNU"
-          git clone --depth 1 --branch "$NATIVEMETAL_REF" https://github.com/UniXNU/NativeMetal.git "$DEPS_DIR/NativeMetal"
-          git init "$DEPS_DIR/uefi-sheng"
-          git -C "$DEPS_DIR/uefi-sheng" remote add origin https://github.com/UniXNU/uefi-sheng.git
-          if git -C "$DEPS_DIR/uefi-sheng" fetch --depth 1 origin "$UEFI_SHENG_REF"; then
-            git -C "$DEPS_DIR/uefi-sheng" checkout --detach FETCH_HEAD
-          else
-            git -C "$DEPS_DIR/uefi-sheng" fetch origin
-            git -C "$DEPS_DIR/uefi-sheng" checkout --detach "$UEFI_SHENG_REF"
-          fi
+          checkout_pinned() {
+            local url="$1" dest="$2" ref="$3" with_submodules="$4"
+            git init "$dest"
+            git -C "$dest" remote add origin "$url"
+            if git -C "$dest" fetch --depth 1 origin "$ref"; then
+              git -C "$dest" checkout --detach FETCH_HEAD
+            else
+              git -C "$dest" fetch origin
+              git -C "$dest" checkout --detach "$ref"
+            fi
+            if [ "$with_submodules" = "true" ]; then
+              git -C "$dest" submodule update --init --recursive
+            fi
+          }
+
+          checkout_pinned "https://github.com/UniXNU/UniXNU.git" "$DEPS_DIR/UniXNU" "$UNIXNU_REF" "true"
+          checkout_pinned "https://github.com/UniXNU/NativeMetal.git" "$DEPS_DIR/NativeMetal" "$NATIVEMETAL_REF" "false"
+          checkout_pinned "https://github.com/UniXNU/uefi-sheng.git" "$DEPS_DIR/uefi-sheng" "$UEFI_SHENG_REF" "false"
 
       - name: Install tools & Rust toolchain
         script: |
